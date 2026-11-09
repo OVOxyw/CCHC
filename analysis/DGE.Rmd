@@ -45,8 +45,6 @@ txi <- readRDS("../data/tximport/tximport_gene.rds")
 txi_ruv <- readRDS("../data/tximport/tximport_gene_lengthscaled.rds")
 stopifnot(identical(txi_ruv$countsFromAbundance, "lengthScaledTPM"), ncol(txi$counts) == nrow(sample_info),
   ncol(txi_ruv$counts) == nrow(sample_info))
-## The Snakemake tximport wrapper passes an unnamed file vector in samples.tsv order,
-## so unnamed columns are named in that order; existing IDs are checked and matched instead
 for (assay_name in intersect(c("counts", "abundance", "length"), names(txi))) {
   assay_ids <- colnames(txi[[assay_name]])
   if (!is.null(assay_ids)) {
@@ -67,7 +65,7 @@ stopifnot(identical(colnames(gene_counts), sample_info$run),
 
 # Gene Expression Filtering
 
-Gene-level counts were taken from the length-scaled tximport object (`countsFromAbundance = "lengthScaledTPM"`). Lowly expressed genes were removed with edgeR's `filterByExpr()`, keeping genes with a CPM of about 1 in at least as many samples as the smallest disease state by timepoint group. Low-expression genes carry little information for testing and add to the multiple-testing burden.
+Gene-level counts were taken from the length-scaled tximport object (`countsFromAbundance = "lengthScaledTPM"`). Lowly expressed genes were removed with edgeR's `filterByExpr()`, keeping genes with a CPM of about 1 in at least as many samples as the smallest disease state by timepoint group. This removes low-expression genes that add noise but carry little information, and reduces the multiple-testing burden.
 
 ```{r cpm-filtering}
 ## The four groups are defined by disease state and timepoint;
@@ -109,11 +107,11 @@ p
 
 # Unwanted Variation Assessment
 
-RUVg was used to estimate latent unwanted factors to include as covariates in the DGE model. RUVg was re-run here, rather than taken from the primary QC, because the DGE gene filter differs.
+RNA-seq data can contain unwanted variation from library preparation, sequencing characteristics or other unmeasured factors. RUVg was used to estimate latent unwanted factors to be included as covariates in the DGE model. It was re-run here, rather than taken from the primary QC, because the DGE gene filter differs.
 
 ## RUV Setup
 
-TMM (trimmed mean of M-values) normalisation factors were calculated for the filtered genes, and logCPM was recalculated from the TMM-adjusted library sizes as input to RUVg. Baseline and control were set as the reference levels for timepoint and disease state.
+TMM (trimmed mean of M-values) normalisation in edgeR estimates scaling factors that adjust library sizes for differences in RNA composition between libraries. TMM factors were calculated for the filtered genes, and logCPM was recalculated from the TMM-adjusted library sizes as input to RUVg. Baseline and control were set as the reference levels for timepoint and disease state.
 
 ```{r ruv-setup}
 ruv_pheno <- as.data.frame(sample_info)
@@ -129,9 +127,9 @@ stopifnot(identical(colnames(ruv_tmm_logcpm), rownames(ruv_pheno)))
 
 ## First-pass edgeR Analysis
 
-RUVg needs negative-control genes that are not affected by the effect of interest. To choose them empirically, a first-pass edgeR quasi-likelihood model was fitted to the baseline samples only, with TMM factors recalculated for this subset. Genes were ranked by their association with disease state, before any RUV correction. The less significant genes were assumed not to be associated with future T2D and used as controls; this assumption was not tested directly. Controls chosen at baseline were then used to estimate RUV factors across both timepoints.
+RUVg needs negative-control genes that are not affected by the effects of interest. To choose them empirically, a first-pass edgeR quasi-likelihood model was fitted to the baseline samples only, with TMM factors recalculated for this subset. Genes were ranked by their association with disease state, before any RUV correction. The less significant genes were assumed not to be associated with future T2D and used as controls.
 
-```{r empirical-control-ranking}
+```{r ruv-empirical-control-ranking}
 ## Genes are ranked by the baseline case-control comparison;
 ## the less significant genes become the empirical controls
 baseline_idx <- ruv_pheno$timepoint == "baseline"
@@ -149,19 +147,20 @@ control_ranking <- topTags(control_test, n = Inf, sort.by = "PValue")$table |>
 
 ## Empirical Control Genes
 
-Two empirical control sets were defined from this ranking, as in the primary QC:
+Two empirical control sets were defined from this ranking, using the same strategies as the primary QC:
 
-- **Exclude top 5000**: all genes except the 5,000 most significant
+- **Exclude top 5000**: all genes except the 5,000 most significant, as in the RUVSeq vignette
 - **Bottom 50%**: the least significant half of the ranked genes
 
-```{r empirical-controls}
+```{r ruv-empirical-controls}
 top5000_genes <- control_ranking |>
   slice_head(n = min(5000, nrow(control_ranking))) |>
   pull(gene_id)
 empirical_controls_exclude5000 <- setdiff(rownames(ruv_y$counts), top5000_genes)
 empirical_controls_bottom50 <- control_ranking |>
   slice_tail(n = floor(nrow(control_ranking) * 0.5)) |>
-  pull(gene_id)
+  pull(gene_id) |>
+  intersect(rownames(ruv_y$counts))
 control_sets <- list(exclude_top5000 = empirical_controls_exclude5000, bottom50 = empirical_controls_bottom50)
 control_labels <- c(exclude_top5000 = "Exclude top 5000", bottom50 = "Bottom 50%")
 tibble(`Control strategy` = unname(control_labels[names(control_sets)]),
@@ -176,7 +175,6 @@ RUVg was run on the TMM-normalised logCPM (`isLog = TRUE`, `round = FALSE`) with
 
 ```{r ruvg-fits}
 ruv_k_values <- 1:10
-## With isLog = TRUE, normalizedCounts stay on the logCPM scale and go straight into PCA
 ruv_fits <- purrr::map(control_sets, function(controls) {
   purrr::map(ruv_k_values, function(k) RUVg(ruv_tmm_logcpm, controls, k = k, isLog = TRUE, round = FALSE)) |>
     setNames(paste0("k", ruv_k_values))})
@@ -222,7 +220,8 @@ plot_ruv_pca_tabs <- function(control_id_selected) {
         color = "Disease state", shape = "Timepoint", linetype = "Timepoint") +
       coord_cartesian(xlim = ruv_pc1_lim, ylim = ruv_pc2_lim) +
       cchc_theme()
-    print(p)}}
+    print(p)
+  }}
 ```
 
 ### Exclude Top 5000 {.tabset}
@@ -235,184 +234,6 @@ plot_ruv_pca_tabs("exclude_top5000")
 
 ```{r ruvg-pca-bottom50, results = "asis", fig.width = 9, fig.height = 7}
 plot_ruv_pca_tabs("bottom50")
-```
-
-# Baseline Differential Gene Expression
-
-Future T2D cases were compared with controls using the baseline samples. Two unwanted factors from the Exclude top 5000 RUVg fit were included as covariates; `k = 2` is a provisional choice.
-
-## Selected RUV Factors
-
-The unwanted factors (W) from the selected RUVg fit were labelled with sample IDs and subset to the baseline samples.
-
-```{r selected-ruv-factors}
-selected_control <- "exclude_top5000"
-selected_k <- 2
-selected_ruv <- ruv_fits[[selected_control]][[paste0("k", selected_k)]]
-selected_W <- as.matrix(selected_ruv$W)
-## Rows of W follow the columns of ruv_tmm_logcpm, so sample IDs are taken from there
-ruv_sample_ids <- colnames(ruv_tmm_logcpm)
-stopifnot(!is.null(ruv_sample_ids), !anyDuplicated(ruv_sample_ids), nrow(selected_W) == length(ruv_sample_ids),
-  ncol(selected_W) == selected_k, identical(ruv_sample_ids, rownames(ruv_pheno)))
-rownames(selected_W) <- ruv_sample_ids
-colnames(selected_W) <- paste0("W_", seq_len(selected_k))
-stopifnot(all(rownames(baseline_pheno) %in% rownames(selected_W)))
-baseline_W <- selected_W[rownames(baseline_pheno), , drop = FALSE]
-dge_pheno <- cbind(baseline_pheno, baseline_W)
-stopifnot(identical(colnames(baseline_y$counts), rownames(dge_pheno)),
-  identical(rownames(baseline_W), rownames(dge_pheno)),
-  all(is.finite(baseline_W)),
-  all(dge_pheno$timepoint == "baseline"))
-dge_pheno |>
-  dplyr::count(disease_state, name = "Samples") |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE)
-```
-
-## Model Design
-
-The design included the two RUV factors and disease state, with controls as the reference group.
-
-```{r baseline-dge-design}
-dge_design <- model.matrix(~ W_1 + W_2 + disease_state, data = dge_pheno)
-if (qr(dge_design)$rank < ncol(dge_design)) {
-  stop("The baseline DGE design matrix is not full rank.")}
-disease_coef <- which(startsWith(colnames(dge_design), "disease_state"))
-stopifnot(length(disease_coef) == 1L, nrow(dge_design) > ncol(dge_design))
-tibble(Metric = c("Baseline samples", "Genes tested", "RUV factors", "Design rank", "Design columns"),
-  Value = c(ncol(baseline_y), nrow(baseline_y), selected_k, qr(dge_design)$rank, ncol(dge_design))) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE)
-```
-
-## RUV Factors by Disease State
-
-W_1 and W_2 in the baseline samples, by disease state. A factor that differs between groups may partly capture the effect of interest, but this alone can't show whether it reflects technical variation or biology.
-
-```{r baseline-w-diagnostics, fig.width = 10, fig.height = 5}
-w_long <- dge_pheno |>
-  as_tibble() |>
-  dplyr::select(run, disease_state, W_1, W_2) |>
-  pivot_longer(cols = c(W_1, W_2), names_to = "Factor", values_to = "Value")
-ggplot(w_long, aes(x = disease_state, y = Value, color = disease_state)) +
-  geom_boxplot(outlier.shape = NA, width = 0.5) +
-  geom_point(position = position_jitter(width = 0.1, seed = 1), alpha = 0.7, size = 1.8) +
-  facet_wrap(~ Factor, scales = "free_y") +
-  scale_color_manual(values = disease_colors) +
-  labs(x = NULL, y = "RUV factor value") +
-  theme(legend.position = "none")
-```
-
-## Quasi-likelihood Test
-
-An edgeR quasi-likelihood model was fitted to the filtered length-scaled counts with the baseline TMM factors, and disease state was tested with `glmQLFTest()`. The RUV factors adjust for unwanted variation through the design matrix; the RUV-normalised logCPM was only used for PCA. Genes with FDR < 0.05 were considered differentially expressed.
-
-```{r baseline-dge-test}
-dge_fit <- glmQLFit(baseline_y, design = dge_design, legacy = FALSE, robust = FALSE)
-dge_test <- glmQLFTest(dge_fit, coef = disease_coef)
-dge_results <- topTags(dge_test, n = Inf, sort.by = "PValue")$table |>
-  as.data.frame() |>
-  rownames_to_column("gene_id")
-dge_summary <- tibble(Result = c("Genes tested", "FDR < 0.05", "Higher in future T2D cases",
-    "Lower in future T2D cases"),
-  Genes = c(nrow(dge_results),
-    sum(dge_results$FDR < 0.05, na.rm = TRUE),
-    sum(dge_results$FDR < 0.05 & dge_results$logFC > 0, na.rm = TRUE),
-    sum(dge_results$FDR < 0.05 & dge_results$logFC < 0, na.rm = TRUE)))
-reactable(dge_summary, pagination = FALSE, bordered = TRUE, striped = TRUE)
-```
-
-## Robust Fitting Comparison
-
-To check how much the results depend on genes with outlying dispersions, the model was refitted with robust empirical Bayes estimation (`robust = TRUE`), using the same counts, TMM factors and design. The tables compare the number of significant genes (FDR < 0.05) and their overlap between the two fits.
-
-```{r baseline-dge-robust-comparison}
-dge_fit_robust <- glmQLFit(baseline_y, design = dge_design, legacy = FALSE, robust = TRUE)
-dge_test_robust <- glmQLFTest(dge_fit_robust, coef = disease_coef)
-dge_results_robust <- topTags(dge_test_robust, n = Inf, sort.by = "PValue")$table |>
-  as.data.frame() |>
-  rownames_to_column("gene_id")
-summarise_dge <- function(results, label) {
-  significant <- results$FDR < 0.05
-  tibble(Model = label,
-    Genes_tested = nrow(results),
-    Significant = sum(significant, na.rm = TRUE),
-    Higher_in_cases = sum(significant & results$logFC > 0, na.rm = TRUE),
-    Lower_in_cases = sum(significant & results$logFC < 0, na.rm = TRUE))}
-bind_rows(summarise_dge(dge_results, "k = 2, robust = FALSE"),
-  summarise_dge(dge_results_robust, "k = 2, robust = TRUE")) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE)
-sig_standard <- with(dge_results, gene_id[!is.na(FDR) & FDR < 0.05])
-sig_robust <- with(dge_results_robust, gene_id[!is.na(FDR) & FDR < 0.05])
-tibble(Result = c("Shared", "Standard only", "Robust only"),
-  Genes = c(length(intersect(sig_standard, sig_robust)),
-    length(setdiff(sig_standard, sig_robust)),
-    length(setdiff(sig_robust, sig_standard)))) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE)
-```
-
-## Quasi-likelihood Dispersion
-
-Quasi-likelihood (QL) dispersion estimates against average logCPM for the standard and robust fits, plotted with `plotQLDisp()`.
-
-```{r baseline-ql-dispersion, fig.width = 10, fig.height = 5}
-## local() with on.exit() puts the plotting layout back after the two panels
-local({
-  old_par <- par(mfrow = c(1, 2))
-  on.exit(par(old_par))
-  plotQLDisp(dge_fit, main = "k = 2: standard fitting")
-  plotQLDisp(dge_fit_robust, main = "k = 2: robust fitting")})
-```
-
-## Gene-level Results
-
-All tested genes, sorted by p-value. Positive logFC means higher baseline expression in future T2D cases than in controls.
-
-```{r baseline-dge-results}
-reactable(dge_results,
-  columns = list(
-    gene_id = colDef(minWidth = 170, style = list(whiteSpace = "nowrap")),
-    logFC = colDef(format = colFormat(digits = 3)),
-    logCPM = colDef(format = colFormat(digits = 3)),
-    F = colDef(format = colFormat(digits = 3)),
-    PValue = colDef(cell = function(value) formatC(value, format = "e", digits = 2)),
-    FDR = colDef(cell = function(value) formatC(value, format = "e", digits = 2))),
-  searchable = TRUE, defaultPageSize = 10, bordered = TRUE, striped = TRUE, highlight = TRUE)
-```
-
-## P-value Distribution
-
-Raw p-values for all tested genes. An excess near zero is compatible with differential expression, but may also reflect unmodelled variation or model miscalibration.
-
-```{r baseline-dge-pvalues}
-ggplot(dge_results, aes(x = PValue)) +
-  geom_histogram(binwidth = 0.025, boundary = 0, fill = "#0072B2", color = "white") +
-  labs(x = "P-value", y = "Number of genes")
-```
-
-## Volcano Plot
-
--log10 p-value against logFC, with genes at FDR < 0.05 highlighted.
-
-```{r baseline-dge-volcano}
-dge_plot_data <- dge_results |>
-  mutate(significance = factor(if_else(FDR < 0.05, "FDR < 0.05", "FDR >= 0.05"),
-    levels = c("FDR >= 0.05", "FDR < 0.05")))
-## pmax() stops a p-value of 0 becoming Inf on the -log10 scale
-ggplot(dge_plot_data, aes(x = logFC, y = -log10(pmax(PValue, .Machine$double.xmin)), color = significance)) +
-  geom_point(alpha = 0.65, size = 1.5) +
-  scale_color_manual(values = c("FDR >= 0.05" = "grey65", "FDR < 0.05" = "#D55E00")) +
-  labs(x = "log2 fold change (future T2D cases / controls)", y = "-log10 P-value", color = NULL)
-```
-
-## Mean-difference Plot
-
-logFC against average logCPM, with genes at FDR < 0.05 highlighted.
-
-```{r baseline-dge-md}
-ggplot(dge_plot_data, aes(x = logCPM, y = logFC, color = significance)) +
-  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
-  geom_point(alpha = 0.65, size = 1.5) +
-  scale_color_manual(values = c("FDR >= 0.05" = "grey65", "FDR < 0.05" = "#D55E00")) +
-  labs(x = "Average log2 CPM", y = "log2 fold change (future T2D cases / controls)", color = NULL)
 ```
 
 # Session Information
