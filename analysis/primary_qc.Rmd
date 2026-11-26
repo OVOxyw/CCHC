@@ -10,6 +10,8 @@ output:
 ---
 
 ```{r setup, echo = FALSE}
+project_root <- if (file.exists("config/samples.tsv")) "." else ".."
+project_root <- normalizePath(project_root, mustWork = TRUE)
 knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 10, fig.height = 7, fig.align = "center")
 ```
 
@@ -41,25 +43,25 @@ format_plotly <- function(p){
 ```
 
 ```{r load-data}
-qc <- read_tsv("../output/qc/sample_qc_summary.tsv", show_col_types = FALSE) |>
+qc <- read_tsv(file.path(project_root, "output/qc/sample_qc_summary.tsv"), show_col_types = FALSE) |>
   mutate(library_size_input_million = salmon_processed_fragments / 1e6,
     library_size_output_million = salmon_mapped_fragments / 1e6,
     rrna_mean_pct = (rrna_r1_pct + rrna_r2_pct) / 2,
     hbrna_mean_pct = (hbrna_r1_pct + hbrna_r2_pct) / 2)
-sample_metadata <- read_csv("../config/PRJNA762935.csv", show_col_types = FALSE) |>
+sample_metadata <- read_csv(file.path(project_root, "config/PRJNA762935.csv"), show_col_types = FALSE) |>
   dplyr::select(run = Run, age = AGE, sex)
-sample_info <- read_tsv("../config/samples.tsv", show_col_types = FALSE) |>
+sample_info <- read_tsv(file.path(project_root, "config/samples.tsv"), show_col_types = FALSE) |>
   left_join(sample_metadata, by = "run")
 stopifnot(!anyDuplicated(sample_metadata$run), all(sample_info$run %in% sample_metadata$run))
 ## The Snakemake tximport wrapper doesn't keep sample names,
 ## so they're restored here using the sample order defined in the workflow
-txi <- readRDS("../data/tximport/tximport_gene.rds")
+txi <- readRDS(file.path(project_root, "data/tximport/tximport_gene.rds"))
 stopifnot(ncol(txi$counts) == nrow(sample_info))
 for (assay_name in intersect(c("counts", "abundance", "length"), names(txi))) {
   colnames(txi[[assay_name]]) <- sample_info$run}
 gene_counts <- txi$counts
 stopifnot(identical(colnames(gene_counts), sample_info$run))
-txi_ruv <- readRDS("../data/tximport/tximport_gene_lengthscaled.rds")
+txi_ruv <- readRDS(file.path(project_root, "data/tximport/tximport_gene_lengthscaled.rds"))
 stopifnot(ncol(txi_ruv$counts) == nrow(sample_info))
 for (assay_name in intersect(c("counts", "abundance", "length"), names(txi_ruv))) {
   colnames(txi_ruv[[assay_name]]) <- sample_info$run}
