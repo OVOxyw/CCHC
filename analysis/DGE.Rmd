@@ -15,7 +15,7 @@ project_root <- normalizePath(project_root, mustWork = TRUE)
 project_library <- file.path(project_root, "tools", "R-lib")
 .libPaths(c(project_library, .libPaths()))
 Sys.setenv(R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
-knitr::opts_chunk$set(message = FALSE, warning = TRUE, fig.width = 10, fig.height = 7, fig.align = "center")
+knitr::opts_chunk$set(message = FALSE, fig.width = 10, fig.height = 7, fig.align = "center")
 sprint_pval <- function(p, zero_lab = "<2e-16") {
   fmt <- ifelse(p < 0.01, "%.2e", "%.3f")
   zero <- p == 0
@@ -37,40 +37,51 @@ library(rtracklayer)
 library(patchwork)
 library(fgsea)
 library(msigdbr)
-library(pheatmap)
 library(splines)
 library(xCell2)
 library(betareg) 
 disease_colors <- c("control" = "#0072B2", "T2D case" = "#D55E00")
-timepoint_colors <- c("baseline" = "#009E73", "follow-up" = "#CC79A7")
 timepoint_shapes <- c("baseline" = 19, "follow-up" = 21)
 theme_set(theme_bw(base_size = 12) +
-  theme(plot.title = element_text(face = "bold"),
+  theme(
+    plot.title = element_text(face = "bold"),
     axis.title = element_text(face = "bold"),
     strip.text = element_text(face = "bold"),
     legend.position = "top",
-    panel.grid.minor = element_blank()))
+    panel.grid.minor = element_blank()
+    )
+)
 ```
 
 ```{r load-data}
-sample_metadata <- read_csv(file.path(project_root, "config/PRJNA762935.csv"), show_col_types = FALSE) |>
+sample_metadata <- read_csv(
+  file.path(project_root, "config/PRJNA762935.csv"), 
+  show_col_types = FALSE
+) |>
   dplyr::select(run = Run, age = AGE, sex)
-sample_info <- read_tsv(file.path(project_root, "config/samples.tsv"), show_col_types = FALSE) |>
+sample_info <- read_tsv(
+  file.path(project_root, "config/samples.tsv"), 
+  show_col_types = FALSE
+) |>
   left_join(sample_metadata, by = join_by(run))
-gtf <- file.path(project_root, "data/reference/Homo_sapiens.GRCh38.116.gtf.gz") |>
+gtf <- file.path(
+  project_root, "data/reference/Homo_sapiens.GRCh38.116.gtf.gz"
+) |>
   import.gff(feature.type = "gene")
 genes_df <- gtf |>
   as_tibble() |>
   dplyr::select(gene_id, gene_name, gene_biotype) |>
-  as.data.frame() |>
   column_to_rownames("gene_id") 
 id_to_name <- setNames(genes_df$gene_name, rownames(genes_df))
 assays <- c("counts", "abundance", "length")
-txi_ruv <- readRDS(file.path(project_root, "data/tximport/tximport_gene_lengthscaled.rds"))
+txi_ruv <- readRDS(
+  file.path(project_root, "data/tximport/tximport_gene_lengthscaled.rds")
+)
 txi_ruv[assays] <- txi_ruv[assays] |>
   lapply(\(x) {
     colnames(x) <- sample_info$run
-    x})
+    x
+  })
 ```
 
 # Gene Expression Filtering
@@ -78,25 +89,44 @@ txi_ruv[assays] <- txi_ruv[assays] |>
 ```{r cpm-filtering}
 ## The four groups are defined by disease state and timepoint;
 ## the smallest (25 samples) sets the minimum number of samples
-group <- interaction(sample_info$disease_state, sample_info$timepoint, drop = TRUE)
+group <- interaction(
+  sample_info$disease_state, sample_info$timepoint, drop = TRUE
+)
 sample_data <- as.data.frame(sample_info)
 rownames(sample_data) <- sample_data$run
 dge <- DGEList(
-  counts = txi_ruv$counts, samples = sample_data, group = group,
+  counts = txi_ruv$counts, 
+  samples = sample_data, 
+  group = group,
   genes = genes_df[rownames(txi_ruv$counts), ]
 )
-min_samples <- min(table(group))
 min_count <- median(dge$samples$lib.size) / 1e6
 keep <- filterByExpr(dge, group = group, min.count = min_count, min.prop = 1)
 dge_filtered <- dge[keep, , keep.lib.sizes = TRUE] |>
   normLibSizes()
-tibble(Metric = c("Genes before filtering", 
-                  "Approximate CPM threshold", 
-                  "Minimum group size", 
-                  "Genes after filtering",
-                  "Genes removed"),
-  Value = c(nrow(dge), 1, min_samples, sum(keep), sum(!keep))) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE, highlight = TRUE)
+```
+
+```{r cpm-filtering-summary}
+min_samples <- min(table(group))
+tibble(
+  Metric = c(
+    "Genes before filtering", 
+    "Expression threshold (CPM)",
+    "Minimum group size (samples)", 
+    "Genes after filtering",
+    "Genes removed"
+   ),
+  Value = c(nrow(dge), 1, min_samples, sum(keep), sum(!keep))
+) |>
+  reactable(
+    pagination = FALSE, 
+    bordered = TRUE, 
+    striped = TRUE, 
+    highlight = TRUE,
+    columns = list(
+      Value = colDef(format = colFormat(separators = TRUE))
+    )
+    )
 ```
 
 ## Expression Distribution Before and After Filtering
@@ -107,23 +137,47 @@ A <- dge |>
   as_tibble() |>
   pivot_longer(starts_with("SRR"), names_to = "run", values_to = "logCPM") |>
   left_join(dge$samples, by = join_by(run)) |>
-  ggplot(aes(logCPM, group = run, colour = disease_state, linetype = timepoint)) +
-    geom_density() +
-    ggtitle("Before Filtering") +
-    scale_color_manual(values = disease_colors) +
-    scale_linetype_manual(values = c("baseline" = "solid", "follow-up" = "dashed")) +
-    labs(x = "logCPM", y = "Density", color = "Disease state", linetype = "Timepoint")
+  ggplot(aes(
+    x = logCPM,
+    group = run,
+    colour = disease_state,
+    linetype = timepoint
+  )) +
+  geom_density() +
+  ggtitle("Before Filtering") +
+  scale_color_manual(values = disease_colors) +
+  scale_linetype_manual(
+    values = c("baseline" = "solid", "follow-up" = "dashed")
+  ) +
+  labs(
+    x = "logCPM",
+    y = "Density",
+    color = "Disease state",
+    linetype = "Timepoint"
+  )
 B <- dge_filtered |>
   cpm(log = TRUE) |>
   as_tibble() |>
   pivot_longer(starts_with("SRR"), names_to = "run", values_to = "logCPM") |>
   left_join(dge$samples, by = join_by(run)) |>
-  ggplot(aes(logCPM, group = run, colour = disease_state, linetype = timepoint)) +
-    geom_density() +
-    ggtitle("After Filtering") +
-    scale_color_manual(values = disease_colors) +
-    scale_linetype_manual(values = c("baseline" = "solid", "follow-up" = "dashed")) +
-    labs(x = "logCPM", y = "Density", color = "Disease state", linetype = "Timepoint")
+  ggplot(aes(
+    x = logCPM,
+    group = run,
+    colour = disease_state,
+    linetype = timepoint
+  )) +
+  geom_density() +
+  ggtitle("After Filtering") +
+  scale_color_manual(values = disease_colors) +
+  scale_linetype_manual(
+    values = c("baseline" = "solid", "follow-up" = "dashed")
+  ) +
+  labs(
+    x = "logCPM",
+    y = "Density",
+    color = "Disease state",
+    linetype = "Timepoint"
+  )
 A + B +
   plot_layout(guides = "collect", axes = "collect")
 ```
@@ -134,10 +188,14 @@ A + B +
 
 ```{r ruv-setup}
 ruv_pheno <- sample_info |>
-  mutate(individual = factor(individual),
+  mutate(
+    individual = factor(individual),
     timepoint = relevel(factor(timepoint), ref = "baseline"),
     disease_state = relevel(factor(disease_state), ref = "control"),
-    case_followup = as.integer(disease_state == "T2D case" & timepoint == "follow-up")) |>
+    case_followup = as.integer(
+      disease_state == "T2D case" & timepoint == "follow-up"
+    )
+  ) |>
   as.data.frame() |>
   column_to_rownames("run")
 ruv_tmm_logcpm <- cpm(dge_filtered, log = TRUE)
@@ -146,8 +204,7 @@ ruv_tmm_logcpm <- cpm(dge_filtered, log = TRUE)
 ## First-pass edgeR Analysis
 
 ```{r ruv-empirical-control-ranking}
-## Genes are ranked by the baseline case-control comparison;
-## the less significant genes become the empirical controls
+# Rank genes by the baseline case-control comparison.
 baseline_pheno <- ruv_pheno |>
   dplyr::filter(timepoint == "baseline")
 control_design <- model.matrix(~ disease_state, data = baseline_pheno)
@@ -167,16 +224,38 @@ control_ranking <- control_fit |>
 top5000_genes <- control_ranking |>
   dplyr::filter(rank <= 5000) |>
   pull("gene_id")
-empirical_controls_exclude5000 <- setdiff(rownames(dge_filtered), top5000_genes)
+empirical_controls_exclude5000 <- setdiff(
+  rownames(dge_filtered), top5000_genes
+)
 empirical_controls_bottom50 <- control_ranking |>
   dplyr::filter(rank > max(rank / 2)) |>
   pull("gene_id")
-control_sets <- list(exclude_top5000 = empirical_controls_exclude5000, bottom50 = empirical_controls_bottom50)
-control_labels <- c(exclude_top5000 = "Exclude top 5000", bottom50 = "Bottom 50%")
-tibble(`Control strategy` = unname(control_labels[names(control_sets)]),
+control_sets <- list(
+  exclude_top5000 = empirical_controls_exclude5000,
+  bottom50 = empirical_controls_bottom50
+)
+control_labels <- c(
+  exclude_top5000 = "Exclude top 5,000",
+  bottom50 = "Bottom 50%"
+)
+```
+
+```{r ruv-empirical-controls-summary}
+tibble(
+  `Control strategy` = unname(control_labels[names(control_sets)]),
   `Genes ranked` = nrow(control_ranking),
-  `Control genes` = lengths(control_sets)) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE, highlight = TRUE)
+  `Control genes` = lengths(control_sets)
+) |>
+  reactable(
+    pagination = FALSE,
+    bordered = TRUE,
+    striped = TRUE,
+    highlight = TRUE,
+    columns = list(
+      `Genes ranked` = colDef(format = colFormat(separators = TRUE)),
+      `Control genes` = colDef(format = colFormat(separators = TRUE))
+    )
+  )
 ```
 
 ## RUVg Across k = 1 to 10
@@ -185,8 +264,14 @@ tibble(`Control strategy` = unname(control_labels[names(control_sets)]),
 ruv_k_values <- seq_len(10)
 ruv_fits <- control_sets |>
   lapply(\(i) {
-    lapply(ruv_k_values, function(k) RUVg(ruv_tmm_logcpm, i, k = k, isLog = TRUE, round = FALSE)) |>
-      setNames(paste0("k", ruv_k_values))})
+    lapply(
+      ruv_k_values,
+      function(k) {
+        RUVg(ruv_tmm_logcpm, i, k = k, isLog = TRUE, round = FALSE)
+      }
+    ) |>
+      setNames(paste0("k", ruv_k_values))
+  })
 ```
 
 ## PCA Across Empirical Control Strategies
@@ -199,13 +284,23 @@ ruv_pca_data <- ruv_fits |>
       variance <- 100 * pca$sdev^2 / sum(pca$sdev^2)
       pca$x[, 1:2] |>
         as_tibble(rownames = "run") |>
-        mutate(pc1_variance = variance[1], pc2_variance = variance[2])}) |>
-      bind_rows(.id = "k")}) |>
+        mutate(
+          pc1_variance = variance[1],
+          pc2_variance = variance[2]
+        )
+    }) |>
+      bind_rows(.id = "k")
+  }) |>
   bind_rows(.id = "control_id") |>
-  mutate(k = as.integer(str_remove(k, "^k")),  control_method = unname(control_labels[control_id])) |>
+  mutate(
+    k = as.integer(str_remove(k, "^k")),
+    control_method = unname(control_labels[control_id])
+  ) |>
   left_join(sample_info, by = join_by(run)) |>
-  mutate(disease_state = factor(disease_state, levels = c("control", "T2D case")),
-    timepoint = factor(timepoint, levels = c("baseline", "follow-up")))
+  mutate(
+    disease_state = factor(disease_state, levels = c("control", "T2D case")),
+    timepoint = factor(timepoint, levels = c("baseline", "follow-up"))
+  )
 ```
 
 ```{r ruvg-pca-function}
@@ -217,19 +312,36 @@ plot_ruv_pca_tabs <- function(control_id_selected) {
     ruv_pca_k <- ruv_pca_data |>
       dplyr::filter(control_id == control_id_selected, k == k_value)
     cat("\n\n#### k = ", k_value, "\n\n", sep = "")
-    p <- ggplot(ruv_pca_k, aes(x = PC1, y = PC2, color = disease_state, shape = timepoint)) +
-      stat_ellipse(aes(group = interaction(disease_state, timepoint), color = disease_state, linetype = timepoint),
-        level = 0.95, linewidth = 0.8) +
+    p <- ggplot(
+      ruv_pca_k,
+      aes(x = PC1, y = PC2, color = disease_state, shape = timepoint)
+    ) +
+      stat_ellipse(
+        aes(
+          group = interaction(disease_state, timepoint),
+          color = disease_state,
+          linetype = timepoint
+        ),
+        level = 0.95,
+        linewidth = 0.8
+      ) +
       geom_point(size = 2.8, alpha = 0.85) +
       scale_color_manual(values = disease_colors) +
       scale_shape_manual(values = timepoint_shapes) +
-      scale_linetype_manual(values = c("baseline" = "solid", "follow-up" = "dashed")) +
-      labs(x = paste0("PC1 (", round(ruv_pca_k$pc1_variance[1], 1), "%)"),
+      scale_linetype_manual(
+        values = c("baseline" = "solid", "follow-up" = "dashed")
+      ) +
+      labs(
+        x = paste0("PC1 (", round(ruv_pca_k$pc1_variance[1], 1), "%)"),
         y = paste0("PC2 (", round(ruv_pca_k$pc2_variance[1], 1), "%)"),
-        color = "Disease state", shape = "Timepoint", linetype = "Timepoint") +
+        color = "Disease state",
+        shape = "Timepoint",
+        linetype = "Timepoint"
+      ) +
       coord_cartesian(xlim = ruv_pc1_lim, ylim = ruv_pc2_lim)
     print(p)
-  }}
+  }
+}
 ```
 
 ### Exclude Top 5000 {.tabset}
@@ -250,18 +362,36 @@ plot_ruv_pca_tabs("bottom50")
 
 ```{r selected-ruv-factors}
 selected_W <- ruv_fits$exclude_top5000$k2$W
-dimnames(selected_W) <- list(colnames(ruv_tmm_logcpm), paste0("W_", seq_len(ncol(selected_W))))
+dimnames(selected_W) <- list(
+  colnames(ruv_tmm_logcpm),
+  paste0("W_", seq_len(ncol(selected_W)))
+)
 dge_filtered$samples <- dge_filtered$samples |>
   bind_cols(selected_W[colnames(dge_filtered), ])
+```
+
+```{r dge-sample-counts}
 dge_filtered$samples |>
   dplyr::count(disease_state) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE)
+  reactable(
+    pagination = FALSE,
+    bordered = TRUE,
+    striped = TRUE,
+    highlight = TRUE,
+    columns = list(
+      disease_state = colDef(name = "Disease state"),
+      n = colDef(name = "Samples")
+    )
+  )
 ```
 
 ## Model Design
 
 ```{r baseline-dge-design}
-dge_design <- model.matrix(~ns(age, 2) + sex + W_1 + W_2 + disease_state, data = dge_filtered$samples)
+dge_design <- model.matrix(
+  ~ ns(age, df = 2) + sex + W_1 + W_2 + disease_state,
+  data = dge_filtered$samples
+)
 ```
 
 ## Dispersion Estimation and Model Fitting
@@ -279,12 +409,39 @@ dge_results <- dge_fit |>
   topTags(n = Inf) |>
   pluck("table") |>
   as_tibble(rownames = "gene_id")
+```
+
+```{r dge-test-summary}
 dge_results |>
-  summarise(Genes_tested = n(),
+  summarise(
+    Genes_tested = n(),
     FDR_below_05 = sum(FDR < 0.05),
     Higher_in_cases = sum(FDR < 0.05 & logFC > 0),
-    Lower_in_cases = sum(FDR < 0.05 & logFC < 0)) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE)
+    Lower_in_cases = sum(FDR < 0.05 & logFC < 0)
+  ) |>
+  reactable(
+    pagination = FALSE,
+    bordered = TRUE,
+    striped = TRUE,
+    columns = list(
+      Genes_tested = colDef(
+        name = "Genes tested",
+        format = colFormat(separators = TRUE)
+      ),
+      FDR_below_05 = colDef(
+        name = "Genes with FDR < 0.05",
+        format = colFormat(separators = TRUE)
+      ),
+      Higher_in_cases = colDef(
+        name = "Higher in T2D cases",
+        format = colFormat(separators = TRUE)
+      ),
+      Lower_in_cases = colDef(
+        name = "Lower in T2D cases",
+        format = colFormat(separators = TRUE)
+      )
+    )
+  )
 ```
 
 ## Differentially Expressed Genes
@@ -294,19 +451,32 @@ dge_results |>
   dplyr::filter(FDR < 0.05) |>
   dplyr::select(gene_id, gene_name, gene_biotype, logFC, logCPM, PValue, FDR) |>
   arrange(FDR) |>
-  reactable(pagination = FALSE, bordered = TRUE, striped = TRUE, compact = TRUE,
-  columns = list(
-    gene_name = colDef(name = "Gene"),
+  reactable(
+    bordered = TRUE,
+    striped = TRUE,
+    searchable = TRUE,
+    defaultPageSize = 10,
+    columns = list(
       gene_id = colDef(name = "Ensembl ID", minWidth = 160),
+      gene_name = colDef(name = "Gene"),
       gene_biotype = colDef(name = "Gene type", minWidth = 160),
-      logFC = colDef(format = colFormat(digits = 3)),
-      logCPM = colDef(format = colFormat(digits = 3)),
+      logFC = colDef(
+        name = "Log2 fold change",
+        format = colFormat(digits = 3)
+      ),
+      logCPM = colDef(
+        name = "Average log2 CPM",
+        format = colFormat(digits = 3)
+      ),
       PValue = colDef(
         name = "P-value",
-        cell = \(x) formatC(x, format = "e", digits = 2)
+        cell = \(value) sprint_pval(value)
       ),
-      FDR = colDef(format = colFormat(digits = 4))
-  ))
+      FDR = colDef(
+        cell = \(value) sprint_pval(value)
+      )
+    )
+  )
 ```
 
 ## MA plot
@@ -376,6 +546,47 @@ dge_results |>
   )
 ```
 
+## Expression of the Top 12 Differentially Expressed Genes
+
+```{r dge-top-gene-boxplots, fig.width = 12, fig.height = 8}
+top_dge_genes <- dge_results |>
+dplyr::filter(FDR < 0.05) |>
+arrange(FDR, PValue, gene_id) |>
+slice_head(n = 12) |>
+mutate(
+  gene = coalesce(
+    na_if(gene_name, ""), gene_id
+  )
+)
+top_dge_plot_data <-
+  ruv_tmm_logcpm[top_dge_genes$gene_id, rownames(dge_design), drop = FALSE] |>
+  as_tibble(rownames = "gene_id") |>
+  pivot_longer(-gene_id, names_to = "run", values_to = "logCPM") |>
+  left_join(
+    dplyr::select(top_dge_genes, gene_id, gene),
+    by = join_by(gene_id)
+  ) |>
+  left_join(
+    dplyr::select(sample_info, run, disease_state, timepoint),
+    by = join_by(run)
+  ) |>
+  mutate(
+    gene = factor(gene, levels = top_dge_genes$gene),
+    disease_state = factor(disease_state, levels = names(disease_colors))
+  )
+ggplot(top_dge_plot_data, aes(disease_state, logCPM)) +
+    geom_boxplot(aes(fill = disease_state), alpha = 0.45, outlier.shape = NA) +
+    geom_point(
+      aes(shape = timepoint),
+      position = position_jitter(width = 0.13, height = 0, seed = 101),
+      size = 1.3, alpha = 0.65
+    ) +
+  facet_wrap(vars(gene), ncol = 4, scales = "free_y") +
+  scale_fill_manual(values = disease_colors, guide = "none") +
+  scale_shape_manual(values = timepoint_shapes) +
+  labs(x = NULL, y = expression(log[2]~CPM), shape = "Timepoint")
+```
+
 # Gene Set Enrichment Analysis(GSEA)
 
 ## Gene Ranking
@@ -388,8 +599,6 @@ gene_ranks <- dge_results |>
   ) |>
   arrange(desc(rank)) |>
   pull(rank)
-length(gene_ranks)
-head(gene_ranks)
 ```
 
 ## Hallmark Gene Sets
@@ -398,28 +607,47 @@ head(gene_ranks)
 hallmark_genes <- msigdbr(species = "Human", collection = "H") |>
   dplyr::filter(!is.na(ensembl_gene), ensembl_gene != "") |>
   distinct(gs_name, ensembl_gene)
-hallmark_genes |>
+hallmark_coverage <- hallmark_genes |>
   summarise(
     gs_size = n(),
     detected = sum(ensembl_gene %in% dge_results$gene_id),
     .by = gs_name
   ) |>
-  mutate(prop_detected = detected / gs_size) |>
-  arrange(prop_detected) |>
-  reactable(bordered = TRUE, striped = TRUE,
-    columns = list(
-      prop_detected = colDef(
-        format = colFormat(percent = TRUE, digits = 1)
-      )
-      ))
-hallmark_genes <- hallmark_genes |>
-  dplyr::filter(
-    sum(ensembl_gene %in% dge_results$gene_id) > 0.05 * n(), 
-    .by = gs_name) |>
-  dplyr::filter(ensembl_gene %in% dge_results$gene_id)
+  mutate(prop_detected = detected / gs_size)
+kept_hallmarks <- hallmark_coverage |>
+  dplyr::filter(prop_detected > 0.05) |>
+  pull(gs_name)
 hallmark_sets <- hallmark_genes |>
+  dplyr::filter(
+    gs_name %in% kept_hallmarks,
+    ensembl_gene %in% dge_results$gene_id
+  ) |>
   split(~ gs_name) |>
   lapply(pull, "ensembl_gene")
+```
+
+```{r gsea-Hallmark-coverage-table}
+hallmark_coverage |>
+  arrange(prop_detected) |>
+  mutate(
+    gs_name = gs_name |>
+      str_remove("^HALLMARK_") |>
+      str_replace_all("_", " ")
+  ) |>
+  reactable(
+    bordered = TRUE,
+    striped = TRUE,
+    searchable = TRUE,
+    columns = list(
+      gs_name = colDef(name = "Pathway", minWidth = 150),
+      gs_size = colDef(name = "Genes in set"),
+      detected = colDef(name = "Genes in DGE results"),
+      prop_detected = colDef(
+        name = "Coverage",
+        format = colFormat(percent = TRUE, digits = 1)
+      )
+    )
+  )
 ```
 
 
@@ -434,28 +662,32 @@ gsea_results <- fgsea(hallmark_sets, gene_ranks) |>
 ```{r Hallmark-gsea-table}
 gsea_results |>
   arrange(pval) |>
-  dplyr::filter(padj<0.05) |>
+  dplyr::filter(padj < 0.05) |>
   mutate(
+    leSize = lengths(leadingEdge),
     leadingEdge = leadingEdge |>
       map_chr(\(x) paste(id_to_name[x], collapse = "; "))
   ) |>
-  dplyr::select(pathway, NES, pval, padj, size, leadingEdge) |>
+  dplyr::select(pathway, NES, pval, padj, size, leSize, leadingEdge) |>
   mutate(
     pathway = pathway |>
-    str_remove("HALLMARK_") |>
-    str_replace_all("_", " ")
+      str_remove("^HALLMARK_") |>
+      str_replace_all("_", " ")
   ) |>
   reactable(
     bordered = TRUE,
-    striped = TRUE, 
+    striped = TRUE,
     searchable = TRUE,
     columns = list(
-      pathway = colDef(name = "Pathway", minWidth = 150), 
-      NES = colDef(format = colFormat(digits = 2), maxWidth = 80), 
-      pval = colDef(cell = \(value) sprint_pval(value)),
-      padj = colDef(cell = \(value) sprint_pval(value)),
+      pathway = colDef(name = "Pathway", minWidth = 150),
+      NES = colDef(format = colFormat(digits = 2), maxWidth = 80),
+      pval = colDef(name = "P-value", cell = \(value) sprint_pval(value)),
+      padj = colDef(name = "FDR", cell = \(value) sprint_pval(value)),
+      size = colDef(name = "Genes tested"),
+      leSize = colDef(name = "Leading edge count"),
       leadingEdge = colDef(
-        "Leading Edge Genes", minWidth = 150,
+        name = "Leading Edge Genes",
+        minWidth = 150,
         cell = \(value) with_tooltip(value, width = 80)
       )
     )
@@ -472,36 +704,13 @@ gsea_results |>
   pull(pathway) |>
   lapply(\(x) {
     plotEnrichment(hallmark_sets[[x]], gene_ranks) +
-      ggtitle(str_remove(x, "^HALLMARK_"))
+      ggtitle(str_replace_all(str_remove(x, "^HALLMARK_"), "_", " "))
   }) |>
   wrap_plots(ncol = 2)
 ```
 
-## Leading Edge Genes
+## xCell2 analysis
 
-```{r Hallmark-gsea-leading-edge}
-id2symbol <- genes_df |>
-  rownames_to_column("gene_id") |>
-  distinct(gene_id, gene_name) |>
-  mutate(gene_name = setNames(gene_name, gene_id)) |>
-  pull(gene_name)
-gsea_results |>
-  arrange(pval) |>
-  dplyr::filter(padj < 0.05) |>
-  mutate(leSize = map_int(leadingEdge, length)) |>
-  dplyr::select(pathway, NES, FDR = padj, size, leSize, leadingEdge) |>
-  mutate(
-    leadingEdge = lapply(leadingEdge, \(x) id2symbol[x])
-  ) |>
-  reactable(bordered = TRUE, striped = TRUE, searchable = TRUE,
-    columns = list(
-      NES = colDef(format = colFormat(digits = 2)),
-      FDR = colDef(cell = \(x) format(signif(x, 3), scientific = FALSE, trim = TRUE))
-    )
-  )
-```
-
-## xCell2
 ```{r xCell2}
 data("BlueprintEncode.xCell2Ref")
 xCell2_input <- txi_ruv$abundance |>
@@ -545,15 +754,33 @@ arrange(prop_detected) |>
 dplyr::filter(prop_non_zero >= 0.7, prop_detected > 0.6) 
 ```
 
-```{r xCell2 table}
+```{r xCell2-table}
 xCell2_summary |>
-  reactable(
-    
+  reactable(  bordered = TRUE, striped = TRUE, searchable = TRUE,
+    columns = list(
+      cell_type = colDef(name = "Cell type", minWidth = 180),
+      signature_size = colDef(name = "Signature genes"),
+      detected_in_counts = colDef(name = "Detected genes"),
+      prop_detected = colDef(
+        name = "Genes detected (%)",
+        format = colFormat(percent = TRUE, digits = 1)
+      ),
+      non_zero_score = colDef(name = "Samples with non-zero scores"),
+      prop_non_zero = colDef(
+        name = "Samples with non-zero scores (%)",
+        format = colFormat(percent = TRUE, digits = 1)
+      ),
+      median_enrichment_score = colDef(
+        name = "Median enrichment score",
+        format = colFormat(digits = 4)
+      )
+    )
   )
 ```
 
-```{r}
-## Plot the enrichment scores
+### Distribution of xCell2 Enrichment Scores
+
+```{r xCell2-score-distributions}
 xCell2_scores %>%
   t() %>%
   as_tibble(rownames = "run") %>%
@@ -590,7 +817,9 @@ xCell2_scores %>%
   )
 ```
 
-```{r}
+### Beta Regression of xCell2 Enrichment Scores
+
+```{r xCell2-beta-regression}
 df_list <- xCell2_scores %>%
   as_tibble(rownames = "cell_type") %>%
   dplyr::filter(cell_type %in% xCell2_summary$cell_type) %>%
@@ -612,7 +841,9 @@ beta_fits <- df_list %>%
   )
 ```
 
-```{r}
+### xCell2 Associations with Age, Sex, and T2D Status
+
+```{r xCell2-beta-regression-heatmap}
 beta_fits |>
   lapply(broom::tidy) %>%
   bind_rows(.id = "cell_type") %>%
