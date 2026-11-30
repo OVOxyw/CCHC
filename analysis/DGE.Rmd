@@ -29,13 +29,7 @@ with_tooltip <- function(value, width = 30) {
 ```
 
 ```{r packages-and-settings}
-library(ggplot2)
-library(readr)
-library(dplyr)
-library(tibble)
-library(tidyr)
-library(purrr)
-library(stringr)
+library(tidyverse)
 library(reactable)
 library(edgeR)
 library(RUVSeq)
@@ -45,6 +39,8 @@ library(fgsea)
 library(msigdbr)
 library(pheatmap)
 library(splines)
+library(xCell2)
+library(betareg) 
 disease_colors <- c("control" = "#0072B2", "T2D case" = "#D55E00")
 timepoint_colors <- c("baseline" = "#009E73", "follow-up" = "#CC79A7")
 timepoint_shapes <- c("baseline" = 19, "follow-up" = 21)
@@ -313,6 +309,73 @@ dge_results |>
   ))
 ```
 
+## MA plot
+
+```{r dge-ma-plot, fig.width = 10, fig.height = 7}
+dge_results |>
+  mutate(
+    Expression = case_when(
+      FDR < 0.05 & logFC > 0 ~ "Higher in T2D cases",
+      FDR < 0.05 & logFC < 0 ~ "Lower in T2D cases",
+      TRUE ~ "Not significant"
+     )
+    ) |>
+ ggplot(aes(x = logCPM, y = logFC, colour = Expression)) +
+ geom_point(size = 1, alpha =0.6) +
+ geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+  scale_colour_manual(
+    values = c(
+      "Higher in T2D cases" = "#D55E00",
+      "Lower in T2D cases" = "#0072B2",
+      "Not significant" = "grey80"
+    ),
+    breaks = c(
+      "Higher in T2D cases",
+      "Lower in T2D cases",
+      "Not significant"
+    )
+  ) +
+  labs(
+    title = "Differential Gene Expression",
+    x = expression(Average~log[2]~CPM),
+    y = expression(log[2]~fold~change),
+    colour = NULL,
+    caption = "Significance defined as FDR < 0.05."
+  )   
+```
+
+## Volcano Plot
+
+```{r dge-volcano-plot, fig.width = 10, fig.height = 7}
+dge_results |>
+  mutate(
+    Expression = case_when(
+      FDR < 0.05 & logFC > 0 ~ "Higher in T2D cases",
+      FDR < 0.05 & logFC < 0 ~ "Lower in T2D cases",
+      TRUE ~ "Not significant"
+    ),
+    neg_log10_p = -log10(pmax(PValue, .Machine$double.xmin))
+  ) |>
+  ggplot(aes(x = logFC, y = neg_log10_p, colour = Expression)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(size = 1, alpha = 0.6) +
+  scale_colour_manual(
+    values = c(
+      "Higher in T2D cases" = "#D55E00",
+      "Lower in T2D cases" = "#0072B2",
+      "Not significant" = "grey80"
+    ),
+    breaks = c("Higher in T2D cases", "Lower in T2D cases", "Not significant")
+  ) +
+  labs(
+    title = "Differential Gene Expression",
+    x = expression(log[2]~fold~change),
+    y = expression(-log[10]~"(P-value)"),
+    colour = NULL,
+    caption = "Significance defined as FDR < 0.05."
+  )
+```
+
 # Gene Set Enrichment Analysis(GSEA)
 
 ## Gene Ranking
@@ -368,7 +431,7 @@ gsea_results <- fgsea(hallmark_sets, gene_ranks) |>
   as_tibble()
 ```
 
-```{r hallmark-gsea-table}
+```{r Hallmark-gsea-table}
 gsea_results |>
   arrange(pval) |>
   dplyr::filter(padj<0.05) |>
@@ -435,6 +498,171 @@ gsea_results |>
       NES = colDef(format = colFormat(digits = 2)),
       FDR = colDef(cell = \(x) format(signif(x, 3), scientific = FALSE, trim = TRUE))
     )
+  )
+```
+
+## xCell2
+```{r xCell2}
+data("BlueprintEncode.xCell2Ref")
+xCell2_input <- txi_ruv$abundance |>
+  as_tibble(rownames = "gene_id") |>
+  mutate(gene_name = unname(id_to_name[gene_id])) |>
+  dplyr::filter(!is.na(gene_name), gene_name != "") |>
+  dplyr::select(-gene_id) |>
+  summarise(across(everything(), sum), .by = gene_name) |>
+  column_to_rownames("gene_name") |>
+  as.matrix()
+xCell2_ref_genes <- getGenesUsed(BlueprintEncode.xCell2Ref)
+mean(xCell2_ref_genes %in% rownames(xCell2_input))
+xCell2_scores <- xCell2Analysis(
+  mix = xCell2_input,
+  xcell2object = BlueprintEncode.xCell2Ref,
+  minSharedGenes = 0.8
+)
+xCell2_summary <- BlueprintEncode.xCell2Ref |>
+  slot("signatures") |>
+  lapply(list) |>
+  as_tibble() |>
+  pivot_longer(everything(), names_to = "mixture", values_to = "genes") |>
+  unnest(genes) |>
+  mutate(
+    cell_type = str_remove_all(mixture, "#.+"),
+    detected = genes %in% dge_filtered$genes$gene_name
+  ) |>
+  distinct(cell_type, genes, detected) |>
+  summarise(
+    signature_size = dplyr::n(),
+    detected_in_counts = sum(detected),
+    prop_detected = mean(detected),
+    .by = cell_type
+  ) |>
+  mutate(
+    non_zero_score = rowSums(xCell2_scores[cell_type, ] > 0),
+    prop_non_zero = rowMeans(xCell2_scores[cell_type, ] > 0),
+    median_enrichment_score = rowMedians(xCell2_scores[cell_type, ])
+  ) |>
+arrange(prop_detected) |>
+dplyr::filter(prop_non_zero >= 0.7, prop_detected > 0.6) 
+```
+
+```{r xCell2 table}
+xCell2_summary |>
+  reactable(
+    
+  )
+```
+
+```{r}
+## Plot the enrichment scores
+xCell2_scores %>%
+  t() %>%
+  as_tibble(rownames = "run") %>%
+  pivot_longer(
+    any_of(rownames(xCell2_scores)), names_to = "cell_type", values_to = "score"
+  ) %>%
+  mutate(med = median(score), .by = cell_type) %>%
+  dplyr::filter(cell_type %in% xCell2_summary$cell_type) |>
+  arrange(med) %>%
+  mutate(
+    cell_category = case_when(
+      grepl("B cell", cell_type) ~ "B cells",
+      grepl("T cell", cell_type) ~ "T cells",
+      grepl("killer|plasma", cell_type) ~ "Other\nLymphoid",
+      grepl("stem|progenitor", cell_type) ~ "Haematopoietic\nProgenitors",
+      grepl("monocyte|dendritic|phil", cell_type) ~ "Myeloid",
+      str_ends(cell_type, "phil") ~ "Granulocytes",
+      grepl("macro", cell_type) ~ "Macrophages",
+      cell_type %in% c("erythrocyte", "megakaryocyte") ~ "Erythrocytes",
+      TRUE ~ "Other"
+    ) %>%
+      fct_inorder(),
+    cell_type = fct_inorder(cell_type)
+  ) %>%
+  ggplot(aes(score, cell_type)) +
+  geom_boxplot() +
+  facet_grid(
+    rows = vars(fct_rev(cell_category)), scales = "free_y", space = "free"
+  ) +
+  labs(y = NULL) +
+  scale_x_sqrt(name = "Enrichment Score") +
+  theme(
+    strip.text.y.right = element_text(angle = 0)
+  )
+```
+
+```{r}
+df_list <- xCell2_scores %>%
+  as_tibble(rownames = "cell_type") %>%
+  dplyr::filter(cell_type %in% xCell2_summary$cell_type) %>%
+  pivot_longer(starts_with("SRR"), names_to = "run", values_to = "score") %>%
+  mutate(
+    non_zero = as.logical(score),
+    cell_type = fct_inorder(cell_type)
+  ) %>%
+  left_join(dge$samples) %>%
+  split(.$cell_type)
+beta_fits <- df_list %>%
+  discard_at("regulatory T cell") |>
+  lapply(filter_out, score == 0) |>
+  lapply(
+    \(x) tryCatch(
+      betareg(score ~ age + sex + disease_state, data = x),
+      error = \(x) message("Unable to fit model for ", unique(x$cell_type))
+    )
+  )
+```
+
+```{r}
+beta_fits |>
+  lapply(broom::tidy) %>%
+  bind_rows(.id = "cell_type") %>%
+  filter_out(component == "precision") %>%
+  mutate(FDR = p.adjust(p.value, "fdr"), .by = term) %>%
+  filter_out(str_detect(term, "Intercept")) %>%
+  arrange(p.value) %>%
+  dplyr::filter(any(FDR < 0.05), .by = cell_type) %>%
+  mutate(
+    cell_category = case_when(
+      grepl("B cell", cell_type) ~ "B cells",
+      grepl("T cell", cell_type) ~ "T cells",
+      grepl("killer|plasma", cell_type) ~ "Other\nLymphoid",
+      grepl("stem|progenitor", cell_type) ~ "Haematopoietic\nProgenitors",
+      grepl("monocyte|dendritic|phil", cell_type) ~ "Myeloid",
+      str_ends(cell_type, "phil") ~ "Granulocytes",
+      grepl("macro", cell_type) ~ "Macrophages",
+      cell_type %in% c("erythrocyte", "megakaryocyte") ~ "Erythrocytes",
+      TRUE ~ "Other"
+    ) %>%
+      fct_inorder(),
+    cell_type = cell_type %>% fct_inorder(),
+    term = term %>%
+      str_replace("sexmale", "sex") %>%
+      str_replace("disease_stateT2D case", "T2DM"),
+    FDR = case_when(
+      FDR < 0.01 ~ "< 0.01",
+      FDR < 0.05 ~ "< 0.05",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  ggplot(aes(term, cell_type, fill = statistic)) +
+  geom_tile() +
+  geom_point(
+    aes(shape = FDR), size = 2, data = . %>% filter_out(is.na(FDR))
+  ) +
+  facet_grid(
+    rows = vars(cell_category),# cols = vars(category),
+    scales = "free", space = "free"
+  ) +
+  scale_fill_gradient2(low = "skyblue", high = "red4", name = "Z") +
+  scale_shape_manual(values = c(8, 20)) +
+  scale_x_discrete(expand = rep(0, 4), name = "Coefficient") +
+  scale_y_discrete(expand = rep(0, 4), name = "Cell Type") +
+  coord_equal() +
+  theme_bw() +
+  theme(
+    text = element_text(size = 13),
+    axis.text.x.bottom = element_text(angle = 90, hjust = 1, vjust = 0.5),
+    strip.text.y.right = element_text(angle = 0)
   )
 ```
 
