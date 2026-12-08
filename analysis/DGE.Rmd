@@ -481,48 +481,8 @@ dge_results |>
 
 ## MA plot
 
-```{r dge-ma-plot, fig.width = 10, fig.height = 7}
-dge_results |>
-  mutate(
-    Expression = case_when(
-      FDR < 0.05 & logFC > 0 ~ "Higher in T2D cases",
-      FDR < 0.05 & logFC < 0 ~ "Lower in T2D cases",
-      TRUE ~ "Not significant"
-     )
-    ) |>
- arrange(Expression != "Not significant") |>    
- ggplot(aes(x = logCPM, y = logFC, colour = Expression)) +
- geom_point(size = 0.8, alpha =0.7) +
- geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
-  scale_colour_manual(
-    values = c(
-      "Higher in T2D cases" = "#D55E00",
-      "Lower in T2D cases" = "#0072B2",
-      "Not significant" = "grey80"
-    ),
-    labels = c(
-  "Higher in T2D cases (FDR < 0.05)",
-  "Lower in T2D cases (FDR < 0.05)",
-  "Not significant (FDR ≥ 0.05)"
-    ),
-    breaks = c(
-      "Higher in T2D cases",
-      "Lower in T2D cases",
-      "Not significant"
-    )
-  ) +
-  labs(
-    title = NULL,
-    x = expression(Average~log[2]~CPM),
-    y = expression(log[2]~fold~change),
-    colour = NULL
-  )   
-```
-
-## Volcano Plot
-
-```{r dge-volcano-plot, fig.width = 10, fig.height = 7}
-dge_results |>
+```{r dge-plot-data}
+dge_plot_data <- dge_results |>
   mutate(
     Expression = case_when(
       FDR < 0.05 & logFC > 0 ~ "Higher in T2D cases",
@@ -531,42 +491,86 @@ dge_results |>
     ),
     neg_log10_p = -log10(pmax(PValue, .Machine$double.xmin))
   ) |>
-  ggplot(aes(x = logFC, y = neg_log10_p, colour = Expression)) +
-  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
-  geom_point(size = 1, alpha = 0.6) +
-  scale_colour_manual(
-    values = c(
-      "Higher in T2D cases" = "#D55E00",
-      "Lower in T2D cases" = "#0072B2",
-      "Not significant" = "grey80"
-    ),
-    labels = c(
-  "Higher in T2D cases (FDR < 0.05)",
-  "Lower in T2D cases (FDR < 0.05)",
-  "Not significant (FDR ≥ 0.05)"
-    ),
-    breaks = c("Higher in T2D cases", "Lower in T2D cases", "Not significant")
+  arrange(Expression != "Not significant")
+top_dge_genes <- dge_plot_data |>
+  dplyr::filter(FDR < 0.05) |>
+  arrange(FDR, PValue, gene_id) |>
+  slice_head(n = 12) |>
+  mutate(
+    gene = coalesce(na_if(gene_name, ""), gene_id),
+    label_face = if_else(is.na(na_if(gene_name, "")), "plain", "italic")
+  )
+dge_expression_levels <- c(
+  "Higher in T2D cases", "Lower in T2D cases", "Not significant"
+)
+dge_colour_scale <- scale_colour_manual(
+  values = setNames(c("#D55E00", "#0072B2", "grey80"), dge_expression_levels),
+  breaks = dge_expression_levels,
+  labels = c("Higher in cases (FDR<0.05)", "Lower in cases (FDR<0.05)", "Not significant (FDR≥0.05)"),
+  guide = guide_legend(nrow = 1, override.aes = list(size = 3)),
+  name = NULL
+)
+dge_plot_theme <- theme(
+  axis.title = element_text(size = 16),
+  axis.text = element_text(size = 13),
+  legend.text = element_text(size = 12),
+  plot.subtitle = element_text(size = 13),
+  plot.caption = element_text(size = 11)
+)
+dge_gene_labels <- ggrepel::geom_text_repel(
+  data = top_dge_genes,
+  aes(label = gene, fontface = label_face),
+  size = 3.6,
+  seed = 101,
+  box.padding = 0.4,
+  point.padding = 0.15,
+  min.segment.length = 0,
+  segment.colour = "grey50",
+  segment.size = 0.25,
+  max.overlaps = Inf
+)
+```
+
+```{r dge-ma-plot, fig.width = 8, fig.height = 5.5}
+ggplot(dge_plot_data, aes(logCPM, logFC)) +
+  geom_hline(yintercept = 0, colour = "grey70") +
+  geom_point(aes(colour = Expression), size = 0.8, alpha = 0.7) +
+  geom_smooth(
+    method = "lm", formula = y ~ x, se = FALSE,
+    colour = scales::alpha("red", 0.65),
+    linetype = "dashed"
   ) +
+  dge_gene_labels +
+  dge_colour_scale +
+  scale_x_continuous(expand = expansion(mult = 0.08)) +
+  scale_y_continuous(expand = expansion(mult = 0.12)) +
   labs(
-    title = NULL,
+    x = expression(Average~log[2]~CPM),
+    y = expression(log[2]~fold~change),
+  ) +
+  dge_plot_theme
+```
+
+## Volcano Plot
+
+```{r dge-volcano-plot, fig.width = 8, fig.height = 5.5}
+ggplot(dge_plot_data, aes(logFC, neg_log10_p)) +
+  geom_vline(xintercept = 0, colour = "grey70") +
+  geom_point(aes(colour = Expression), size = 0.9, alpha = 0.7) +
+  dge_gene_labels +
+  dge_colour_scale +
+  scale_x_continuous(expand = expansion(mult = 0.10)) +
+  scale_y_continuous(expand = expansion(mult = c(0.04, 0.16))) +
+  labs(
     x = expression(log[2]~fold~change),
     y = expression(-log[10]~"(P-value)"),
-    colour = NULL
-  )
+  ) +
+  dge_plot_theme
 ```
 
 ## Expression of the Top 12 Differentially Expressed Genes
 
 ```{r dge-top-gene-boxplots, fig.width = 12, fig.height = 8}
-top_dge_genes <- dge_results |>
-dplyr::filter(FDR < 0.05) |>
-arrange(FDR, PValue, gene_id) |>
-slice_head(n = 12) |>
-mutate(
-  gene = coalesce(
-    na_if(gene_name, ""), gene_id
-  )
-)
 top_dge_plot_data <-
   ruv_tmm_logcpm[top_dge_genes$gene_id, rownames(dge_design), drop = FALSE] |>
   as_tibble(rownames = "gene_id") |>
